@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.chart.CategoryAxis?>
+<?import javafx.scene.chart.LineChart?>
+<?import javafx.scene.chart.NumberAxis?>
+<?import javafx.scene.control.*?>
+<?import javafx.scene.layout.*?>
+
+<BorderPane xmlns="http://javafx.com/javafx/21" xmlns:fx="http://javafx.com/fxml/1"
+            fx:controller="com.securetunnel.server.fx.MainController"
+            prefHeight="720.0" prefWidth="1100.0" styleClass="root">
+
+    <top>
+        <HBox alignment="CENTER_LEFT" spacing="10" style="-fx-background-color: #181825; -fx-padding: 10 20;">
+            <Label text="SecureTunnel Server Console" styleClass="header-label" />
+            <Region HBox.hgrow="ALWAYS" />
+            <Label fx:id="lblServerStatus" text="● RUNNING" style="-fx-text-fill: #a6e3a1; -fx-font-weight: bold;" />
+        </HBox>
+    </top>
+
+    <center>
+        <TabPane tabClosingPolicy="UNAVAILABLE">
+            <!-- TAB 1: DASHBOARD -->
+            <Tab text="Dashboard">
+                <VBox spacing="20" style="-fx-padding: 20;">
+                    <!-- Stat Cards -->
+                    <HBox spacing="15">
+                        <VBox styleClass="stat-card" HBox.hgrow="ALWAYS">
+                            <Label text="Online Users" styleClass="stat-title" />
+                            <Label fx:id="lblOnlineUsers" text="0" styleClass="stat-value" />
+                        </VBox>
+                        <VBox styleClass="stat-card" HBox.hgrow="ALWAYS">
+                            <Label text="Active Connections" styleClass="stat-title" />
+                            <Label fx:id="lblActiveConnections" text="0" styleClass="stat-value" />
+                        </VBox>
+                        <VBox styleClass="stat-card" HBox.hgrow="ALWAYS">
+                            <Label text="Total Sent" styleClass="stat-title" />
+                            <Label fx:id="lblBytesSent" text="0 B" styleClass="stat-value" />
+                        </VBox>
+                        <VBox styleClass="stat-card" HBox.hgrow="ALWAYS">
+                            <Label text="Total Received" styleClass="stat-title" />
+                            <Label fx:id="lblBytesReceived" text="0 B" styleClass="stat-value" />
+                        </VBox>
+                    </HBox>
+
+                    <!-- Real-time Bandwidth Line Chart -->
+                    <VBox VBox.vgrow="ALWAYS" style="-fx-background-color: #313244; -fx-background-radius: 8; -fx-padding: 15;">
+                        <Label text="Bandwidth Usage (Bytes/sec)" style="-fx-font-weight: bold; -fx-font-size: 14px;" />
+                        <LineChart fx:id="chartBandwidth" animated="false" VBox.vgrow="ALWAYS" legendVisible="true">
+                            <xAxis>
+                                <CategoryAxis fx:id="xAxis" label="Time" />
+                            </xAxis>
+                            <yAxis>
+                                <NumberAxis fx:id="yAxis" label="Bytes/sec" />
+                            </yAxis>
+                        </LineChart>
+                    </VBox>
+                </VBox>
+            </Tab>
+
+            <!-- TAB 2: CONNECTIONS -->
+            <Tab text="Connections">
+                <VBox spacing="10" style="-fx-padding: 15;">
+                    <HBox spacing="10" alignment="CENTER_LEFT" styleClass="toolbar">
+                        <Button text="Refresh" onAction="#handleRefreshConnections" />
+                        <Button text="Disconnect" onAction="#handleDisconnect" styleClass="danger" />
+                        <Region HBox.hgrow="ALWAYS" />
+                        <Label text="Select a connection to manage" style="-fx-text-fill: #a6adc8;" />
+                    </HBox>
+                    <TableView fx:id="tblConnections" VBox.vgrow="ALWAYS">
+                        <columns>
+                            <TableColumn fx:id="colStreamId" text="Stream ID" prefWidth="80" />
+                            <TableColumn fx:id="colUsername" text="User" prefWidth="120" />
+                            <TableColumn fx:id="colSource" text="Source Address" prefWidth="180" />
+                            <TableColumn fx:id="colDestination" text="Destination" prefWidth="220" />
+                            <TableColumn fx:id="colDuration" text="Duration (s)" prefWidth="100" />
+                            <TableColumn fx:id="colBytesSent" text="Bytes Sent" prefWidth="120" />
+                            <TableColumn fx:id="colBytesReceived" text="Bytes Recv" prefWidth="120" />
+                            <TableColumn fx:id="colStatus" text="Status" prefWidth="90" />
+                        </columns>
+                        <columnResizePolicy>
+                            <TableView fx:constant="CONSTRAINED_RESIZE_POLICY" />
+                        </columnResizePolicy>
+                    </TableView>
+                </VBox>
+            </Tab>
+
+            <!-- TAB 3: USERS -->
+            <Tab text="Users">
+                <VBox spacing="10" style="-fx-padding: 15;">
+                    <HBox spacing="10" alignment="CENTER_LEFT" styleClass="toolbar">
+                        <Button text="Add User" onAction="#handleAddUser" styleClass="success" />
+                        <Button text="Edit User" onAction="#handleEditUser" />
+                        <Button text="Toggle Enabled" onAction="#handleToggleUser" />
+                        <Button text="Delete" onAction="#handleDeleteUser" styleClass="danger" />
+                    </HBox>
+                    <TableView fx:id="tblUsers" VBox.vgrow="ALWAYS">
+                        <columns>
+                            <TableColumn fx:id="colUserUsername" text="Username" prefWidth="150" />
+                            <TableColumn fx:id="colUserEnabled" text="Enabled" prefWidth="100" />
+                            <TableColumn fx:id="colUserMaxConn" text="Max Connections" prefWidth="140" />
+                            <TableColumn fx:id="colUserBandwidth" text="Bandwidth Limit (bps)" prefWidth="160" />
+                            <TableColumn fx:id="colUserCreated" text="Created At" prefWidth="200" />
+                        </columns>
+                        <columnResizePolicy>
+                            <TableView fx:constant="CONSTRAINED_RESIZE_POLICY" />
+                        </columnResizePolicy>
+                    </TableView>
+                </VBox>
+            </Tab>
+
+            <!-- TAB 4: RULES -->
+            <Tab text="Rules">
+                <VBox spacing="10" style="-fx-padding: 15;">
+                    <HBox spacing="10" alignment="CENTER_LEFT" styleClass="toolbar">
+                        <Button text="Add Rule" onAction="#handleAddRule" styleClass="success" />
+                        <Button text="Edit Rule" onAction="#handleEditRule" />
+                        <Button text="Delete Rule" onAction="#handleDeleteRule" styleClass="danger" />
+                    </HBox>
+                    <TableView fx:id="tblRules" VBox.vgrow="ALWAYS">
+                        <columns>
+                            <TableColumn fx:id="colRuleUsername" text="User" prefWidth="130" />
+                            <TableColumn fx:id="colRulePriority" text="Priority" prefWidth="90" />
+                            <TableColumn fx:id="colRuleAction" text="Action" prefWidth="100" />
+                            <TableColumn fx:id="colRulePattern" text="Host Pattern" prefWidth="250" />
+                            <TableColumn fx:id="colRulePorts" text="Port Range" prefWidth="140" />
+                        </columns>
+                        <columnResizePolicy>
+                            <TableView fx:constant="CONSTRAINED_RESIZE_POLICY" />
+                        </columnResizePolicy>
+                    </TableView>
+                </VBox>
+            </Tab>
+
+            <!-- TAB 5: AUDIT LOG -->
+            <Tab text="Audit Log">
+                <VBox spacing="10" style="-fx-padding: 15;">
+                    <HBox spacing="10" alignment="CENTER_LEFT" styleClass="toolbar">
+                        <Label text="Filter User:" />
+                        <TextField fx:id="filterUsername" promptText="Any user" prefWidth="130" />
+                        <Label text="Event:" />
+                        <ComboBox fx:id="filterEventType" prefWidth="150" />
+                        <Button text="Filter / Refresh" onAction="#handleRefreshAudit" />
+                        <Region HBox.hgrow="ALWAYS" />
+                        <Button text="Export to CSV" onAction="#handleExportCsv" />
+                    </HBox>
+                    <TableView fx:id="tblAudit" VBox.vgrow="ALWAYS">
+                        <columns>
+                            <TableColumn fx:id="colAuditTime" text="Timestamp" prefWidth="160" />
+                            <TableColumn fx:id="colAuditEvent" text="Event Type" prefWidth="140" />
+                            <TableColumn fx:id="colAuditUser" text="User" prefWidth="110" />
+                            <TableColumn fx:id="colAuditSource" text="Source Address" prefWidth="150" />
+                            <TableColumn fx:id="colAuditDest" text="Destination" prefWidth="180" />
+                            <TableColumn fx:id="colAuditDetails" text="Details" prefWidth="250" />
+                        </columns>
+                        <columnResizePolicy>
+                            <TableView fx:constant="CONSTRAINED_RESIZE_POLICY" />
+                        </columnResizePolicy>
+                    </TableView>
+                </VBox>
+            </Tab>
+
+            <!-- TAB 6: SETTINGS -->
+            <Tab text="Settings">
+                <VBox spacing="15" style="-fx-padding: 25; -fx-max-width: 600;">
+                    <Label text="Server Configuration" style="-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: #89b4fa;" />
+                    <GridPane hgap="15" vgap="12">
+                        <Label text="Server Port:" GridPane.rowIndex="0" GridPane.columnIndex="0" />
+                        <Label fx:id="lblSettingPort" text="8443" style="-fx-font-weight: bold;" GridPane.rowIndex="0" GridPane.columnIndex="1" />
+
+                        <Label text="Keystore File:" GridPane.rowIndex="1" GridPane.columnIndex="0" />
+                        <Label fx:id="lblSettingKeystore" text="server.p12" style="-fx-font-weight: bold;" GridPane.rowIndex="1" GridPane.columnIndex="1" />
+
+                        <Label text="Max Concurrent Connections:" GridPane.rowIndex="2" GridPane.columnIndex="0" />
+                        <Label fx:id="lblSettingMaxConn" text="1000" style="-fx-font-weight: bold;" GridPane.rowIndex="2" GridPane.columnIndex="1" />
+
+                        <Label text="Global Bandwidth Limit:" GridPane.rowIndex="3" GridPane.columnIndex="0" />
+                        <Label fx:id="lblSettingBandwidth" text="Unlimited" style="-fx-font-weight: bold;" GridPane.rowIndex="3" GridPane.columnIndex="1" />
+
+                        <Label text="Account Lockout Policy:" GridPane.rowIndex="4" GridPane.columnIndex="0" />
+                        <Label fx:id="lblSettingLockout" text="5 attempts / 15 mins" style="-fx-font-weight: bold;" GridPane.rowIndex="4" GridPane.columnIndex="1" />
+                    </GridPane>
+                </VBox>
+            </Tab>
+        </TabPane>
+    </center>
+</BorderPane>

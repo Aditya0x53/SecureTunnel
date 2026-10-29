@@ -1,0 +1,223 @@
+.root {
+    -fx-background-color: #0f111a;
+    -fx-font-family: "Segoe UI", -apple-system, sans-serif;
+    -fx-font-size: 13px;
+}
+
+.label {
+    -fx-text-fill: #c8d1e0;
+}
+
+.app-title {
+    -fx-font-size: 20px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #ffffff;
+}
+
+.app-badge {
+    -fx-background-color: #1e2238;
+    -fx-text-fill: #61afef;
+    -fx-padding: 3 8;
+    -fx-background-radius: 12;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+}
+
+/* Hero VPN Card */
+.vpn-hero-card {
+    -fx-background-color: #16192b;
+    -fx-background-radius: 14;
+    -fx-padding: 24;
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.4), 15, 0, 0, 4);
+    -fx-border-color: #232845;
+    -fx-border-radius: 14;
+    -fx-border-width: 1;
+}
+
+/* Power / Shield Toggle Button */
+.vpn-toggle-btn {
+    -fx-min-width: 130px;
+    -fx-min-height: 130px;
+    -fx-max-width: 130px;
+    -fx-max-height: 130px;
+    -fx-background-radius: 65px;
+    -fx-background-color: #282c40;
+    -fx-text-fill: #ffffff;
+    -fx-font-size: 15px;
+    -fx-font-weight: bold;
+    -fx-cursor: hand;
+    -fx-border-color: #3b4261;
+    -fx-border-width: 3px;
+    -fx-border-radius: 65px;
+}
+
+.vpn-toggle-btn:hover {
+    -fx-background-color: #323852;
+}
+
+.vpn-toggle-btn.connected {
+    -fx-background-color: #10332c;
+    -fx-border-color: #00e699;
+    -fx-text-fill: #00e699;
+    -fx-effect: dropshadow(three-pass-box, rgba(0, 230, 153, 0.45), 25, 0, 0, 0);
+}
+
+.vpn-status-title {
+    -fx-font-size: 22px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #ffffff;
+}
+
+.vpn-status-subtitle {
+    -fx-font-size: 13px;
+    -fx-text-fill: #8f9bb3;
+}
+
+/* Live Metric Badges */
+.metric-box {
+    -fx-background-color: #1d2138;
+    -fx-background-radius: 10;
+    -fx-padding: 12 16;
+    -fx-alignment: center-left;
+    -fx-border-color: #282d4d;
+    -fx-border-radius: 10;
+}
+
+.metric-label {
+    -fx-font-size: 11px;
+    -fx-text-fill: #7986a3;
+    -fx-font-weight: bold;
+}
+
+.metric-value {
+    -fx-font-size: 18px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #ffffff;
+}
+
+/* Buttons */
+.btn-action-primary {
+    -fx-background-color: #3d71ff;
+    -fx-text-fill: #ffffff;
+    -fx-font-weight: bold;
+    -fx-background-radius: 8;
+    -fx-padding: 8 18;
+    -fx-cursor: hand;
+}
+
+.btn-action-primary:hover {
+    -fx-background-color: #5583ff;
+}
+
+.btn-action-secondary {
+    -fx-background-color: #252a45;
+    -fx-text-fill: #c8d1e0;
+    -fx-font-weight: bold;
+    -fx-background-radius: 8;
+    -fx-padding: 8 16;
+    -fx-cursor: hand;
+    -fx-border-color: #3b4261;
+    -fx-border-radius: 8;
+}
+
+.btn-action-secondary:hover {
+    -fx-background-color: #323859;
+}
+
+/* Tabs */
+.tab-pane .tab-header-area .tab-header-background {
+    -fx-background-color: #0f111a;
+}
+
+.tab-pane .tab {
+    -fx-background-color: #191c30;
+    -fx-background-radius: 8 8 0 0;
+    -fx-padding: 6 16;
+}
+
+.tab-pane .tab:selected {
+    -fx-background-color: #282d4d;
+}
+
+.tab-pane .tab .tab-label {
+    -fx-text-fill: #c8d1e0;
+    -fx-font-weight: bold;
+}
+
+/* Tables */
+.table-view {
+    -fx-background-color: #141624;
+    -fx-table-cell-border-color: #232845;
+    -fx-background-radius: 8;
+}
+
+.table-view .column-header-background {
+    -fx-background-color: #1e2238;
+}
+
+.table-view .column-header .label {
+    -fx-text-fill: #8f9bb3;
+    -fx-font-weight: bold;
+}
+
+.table-row-cell {
+    -fx-background-color: #141624;
+    -fx-text-fill: #c8d1e0;
+}
+
+.table-row-cell:odd {
+    -fx-background-color: #181b2e;
+}
+
+.table-row-cell:selected {
+    -fx-background-color: #2b3254;
+}
+
+/* Input Fields */
+.text-field, .password-field, .combo-box {
+    -fx-background-color: #1a1e33;
+    -fx-text-fill: #ffffff;
+    -fx-border-color: #323859;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+    -fx-padding: 6 10;
+}
+
+.text-area {
+    -fx-background-color: #141624;
+    -fx-text-fill: #a9b7d0;
+    -fx-font-family: "Consolas", monospace;
+    -fx-font-size: 12px;
+}
+
+.text-area .content {
+    -fx-background-color: #141624;
+}
+
+.check-box {
+    -fx-text-fill: #c8d1e0;
+}
+
+.check-box .box {
+    -fx-background-color: #1d2138;
+    -fx-border-color: #3b4261;
+    -fx-border-radius: 4;
+}
+
+.check-box:selected .mark {
+    -fx-background-color: #3d71ff;
+}
+
+/* Chart */
+.chart {
+    -fx-background-color: #141624;
+    -fx-background-radius: 8;
+}
+
+.chart-plot-background {
+    -fx-background-color: #10121d;
+}
+
+.axis-label, .axis-tick-label {
+    -fx-text-fill: #7986a3;
+}

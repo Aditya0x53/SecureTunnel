@@ -1,0 +1,143 @@
+.root {
+    -fx-background-color: #1e1e2e;
+    -fx-font-family: "Segoe UI", sans-serif;
+    -fx-font-size: 13px;
+}
+
+.label {
+    -fx-text-fill: #cdd6f4;
+}
+
+.header-label {
+    -fx-font-size: 20px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #89b4fa;
+    -fx-padding: 10 20;
+}
+
+.stat-card {
+    -fx-background-color: #313244;
+    -fx-background-radius: 8;
+    -fx-padding: 15;
+    -fx-min-width: 200;
+    -fx-min-height: 80;
+}
+
+.stat-card .stat-title {
+    -fx-font-size: 12px;
+    -fx-text-fill: #a6adc8;
+}
+
+.stat-card .stat-value {
+    -fx-font-size: 24px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #89b4fa;
+}
+
+.tab-pane .tab-header-area .tab-header-background {
+    -fx-background-color: #181825;
+}
+
+.tab-pane .tab {
+    -fx-background-color: #313244;
+    -fx-background-radius: 5 5 0 0;
+}
+
+.tab-pane .tab:selected {
+    -fx-background-color: #45475a;
+}
+
+.tab-pane .tab .tab-label {
+    -fx-text-fill: #cdd6f4;
+    -fx-font-weight: bold;
+}
+
+.table-view {
+    -fx-background-color: #1e1e2e;
+    -fx-table-cell-border-color: #45475a;
+}
+
+.table-view .column-header-background {
+    -fx-background-color: #313244;
+}
+
+.table-view .column-header .label {
+    -fx-text-fill: #a6adc8;
+    -fx-font-weight: bold;
+}
+
+.table-row-cell {
+    -fx-background-color: #1e1e2e;
+    -fx-text-fill: #cdd6f4;
+}
+
+.table-row-cell:selected {
+    -fx-background-color: #45475a;
+}
+
+.table-row-cell:odd {
+    -fx-background-color: #181825;
+}
+
+.button {
+    -fx-background-color: #89b4fa;
+    -fx-text-fill: #1e1e2e;
+    -fx-background-radius: 5;
+    -fx-padding: 6 16;
+    -fx-font-weight: bold;
+    -fx-cursor: hand;
+}
+
+.button:hover {
+    -fx-background-color: #74c7ec;
+}
+
+.button.danger {
+    -fx-background-color: #f38ba8;
+}
+
+.button.danger:hover {
+    -fx-background-color: #eba0ac;
+}
+
+.button.success {
+    -fx-background-color: #a6e3a1;
+}
+
+.text-field, .combo-box {
+    -fx-background-color: #313244;
+    -fx-text-fill: #cdd6f4;
+    -fx-border-color: #45475a;
+    -fx-border-radius: 5;
+    -fx-background-radius: 5;
+}
+
+.chart {
+    -fx-background-color: #1e1e2e;
+}
+
+.chart-plot-background {
+    -fx-background-color: #181825;
+}
+
+.chart-legend {
+    -fx-background-color: #313244;
+}
+
+.axis-label {
+    -fx-text-fill: #a6adc8;
+}
+
+.axis-tick-label {
+    -fx-text-fill: #a6adc8;
+}
+
+.scroll-pane, .scroll-bar {
+    -fx-background-color: #1e1e2e;
+}
+
+.toolbar {
+    -fx-background-color: #181825;
+    -fx-padding: 8;
+    -fx-spacing: 8;
+}

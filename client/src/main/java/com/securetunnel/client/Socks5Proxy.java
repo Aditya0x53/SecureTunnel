@@ -1,40 +1,49 @@
 package com.securetunnel.client;
 
-import java.io.File;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
-import java.nio.charset.StandardCharsets;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
+import com.securetunnel.client.config.ClientProperties;
+import com.securetunnel.client.model.ProxiedConnection;
+import com.securetunnel.client.service.EmbeddedServerEngine;
+import com.securetunnel.client.service.WindowsProxyManager;
+import com.securetunnel.shared.CertificateUtil;
+import com.securetunnel.shared.MultiplexProtocol;
+import com.securetunnel.shared.MultiplexProtocol.Frame;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Component;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
+import java.io.*;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.Collection;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
-import com.securetunnel.shared.CertificateUtil;
-import com.securetunnel.shared.MultiplexProtocol;
-import com.securetunnel.shared.MultiplexProtocol.Frame;
-
+@Component
 public class Socks5Proxy {
 
-    private static final int PORT = 1080;
-    private static final String TUNNEL_SERVER_HOST = "127.0.0.1";
-    private static final int TUNNEL_SERVER_PORT = 8443;
-    private static final String TRUSTSTORE_PATH = "client.truststore";
-    private static final String TRUSTSTORE_PASSWORD = "changeit";
+    private static final Logger log = LoggerFactory.getLogger(Socks5Proxy.class);
 
-    // SOCKS5 Constants
+    private final ClientProperties properties;
+    private final ApplicationEventPublisher eventPublisher;
+    private final EmbeddedServerEngine embeddedEngine;
+    private final WindowsProxyManager proxyManager;
+
+    // SOCKS5 protocol constants
     private static final byte SOCKS_VERSION = 0x05;
     private static final byte METHOD_NO_AUTH = 0x00;
+    private static final byte METHOD_USER_PASS = 0x02;
     private static final byte CMD_CONNECT = 0x01;
     private static final byte ATYP_IPV4 = 0x01;
     private static final byte ATYP_DOMAINNAME = 0x03;
@@ -43,436 +52,623 @@ public class Socks5Proxy {
     private static final byte REP_SERVER_FAILURE = 0x01;
     private static final byte REP_CMD_NOT_SUPPORTED = 0x07;
 
-    // Map of stream IDs to SOCKS client output streams
-    private final Map<Integer, OutputStream> streamToClientOut = new ConcurrentHashMap<>();
-    // Map of stream IDs to SOCKS client sockets (for closing)
-    private final Map<Integer, Socket> streamToClientSocket = new ConcurrentHashMap<>();
-    // Atomic counter for generating unique stream IDs
-    private final AtomicInteger nextStreamId = new AtomicInteger(0);
+    // Multiplexed TLS Tunnel state
+    private volatile SSLSocket tunnelSocket;
+    private volatile OutputStream tunnelOut;
+    private volatile InputStream tunnelIn;
+    private final Object tunnelWriteLock = new Object();
 
-    public void start() {
-        System.out.println("Starting Local SOCKS5 Proxy on port " + PORT + " (connecting via SecureTunnel server at " + TUNNEL_SERVER_HOST + ":" + TUNNEL_SERVER_PORT + " with TLS 1.3 and Multiplexing)...");
+    private volatile ServerSocket proxyServerSocket;
+    private volatile boolean running = false;
+    private volatile boolean connected = false;
+    private volatile boolean authenticated = false;
+    private volatile long latencyMs = 0;
+    private volatile boolean autoSystemProxy = true;
 
-        // Ensure truststore exists with server's certificate
+    // Streams mapping
+    private final ConcurrentHashMap<Integer, OutputStream> streamToClientOut = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, Socket> streamToClientSocket = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, ProxiedConnection> activeConnections = new ConcurrentHashMap<>();
+    private final AtomicInteger nextStreamId = new AtomicInteger(1);
+
+    // Per-stream outbound queues: the tunnel reader must never block writing to
+    // a local app socket, or one slow app would freeze every other stream.
+    private static final int STREAM_QUEUE_CHUNKS = 4096; // x streamsToClientOut max 8 KB ≈ 32 MB cap
+    private final ConcurrentHashMap<Integer, BlockingQueue<byte[]>> streamWriteQueues = new ConcurrentHashMap<>();
+
+    // Bandwidth accounting
+    private final AtomicLong totalBytesSent = new AtomicLong(0);
+    private final AtomicLong totalBytesReceived = new AtomicLong(0);
+    private final AtomicLong lastSentSnapshot = new AtomicLong(0);
+    private final AtomicLong lastRecvSnapshot = new AtomicLong(0);
+    private volatile long currentDownloadBps = 0;
+    private volatile long currentUploadBps = 0;
+
+    public Socks5Proxy(ClientProperties properties,
+                       ApplicationEventPublisher eventPublisher,
+                       EmbeddedServerEngine embeddedEngine,
+                       WindowsProxyManager proxyManager) {
+        this.properties = properties;
+        this.eventPublisher = eventPublisher;
+        this.embeddedEngine = embeddedEngine;
+        this.proxyManager = proxyManager;
+    }
+
+    public synchronized void start() {
+        if (running) return;
+        running = true;
+
+        log.info("Starting SecureTunnel Universal Proxy on port {}...", properties.getLocalPort());
+
         ensureTruststoreExists();
 
-        try (ServerSocket serverSocket = new ServerSocket(PORT)) {
-            try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-                while (true) {
-                    Socket clientSocket = serverSocket.accept();
-                    executor.submit(() -> handleClient(clientSocket));
-                }
-            }
-        } catch (IOException e) {
-            System.err.println("Proxy exception: " + e.getMessage());
-            e.printStackTrace();
+        // 1. If connecting to localhost / 127.0.0.1, auto-spin up embedded tunnel server
+        if ("127.0.0.1".equals(properties.getServerHost()) || "localhost".equalsIgnoreCase(properties.getServerHost())) {
+            embeddedEngine.startServerIfNotRunning(properties.getServerPort());
+        }
+
+        // 2. Maintain tunnel connection in a background virtual thread
+        Thread.ofVirtual().name("tunnel-connector").start(this::tunnelConnectionLoop);
+
+        // 3. Start universal proxy listener (SOCKS5 + HTTP CONNECT)
+        Thread.ofVirtual().name("universal-proxy-listener").start(this::proxyListenerLoop);
+
+        // 4. Optionally activate Windows system proxy
+        if (autoSystemProxy) {
+            proxyManager.enableSystemProxy("127.0.0.1", properties.getLocalPort());
         }
     }
 
-    private void handleClient(Socket clientSocket) {
-        try {
-            InputStream in = clientSocket.getInputStream();
-            OutputStream out = clientSocket.getOutputStream();
+    public synchronized void stop() {
+        running = false;
+        if (autoSystemProxy) {
+            proxyManager.disableSystemProxy();
+        }
+        closeTunnel();
+        if (proxyServerSocket != null && !proxyServerSocket.isClosed()) {
+            try { proxyServerSocket.close(); } catch (IOException ignored) {}
+        }
+        log.info("SecureTunnel Universal Proxy stopped.");
+    }
 
-            if (!handleGreeting(in, out)) {
+    public void updateSpeedMetrics() {
+        long nowSent = totalBytesSent.get();
+        long nowRecv = totalBytesReceived.get();
+
+        long prevSent = lastSentSnapshot.getAndSet(nowSent);
+        long prevRecv = lastRecvSnapshot.getAndSet(nowRecv);
+
+        currentUploadBps = Math.max(0, nowSent - prevSent);
+        currentDownloadBps = Math.max(0, nowRecv - prevRecv);
+    }
+
+    private void tunnelConnectionLoop() {
+        while (running) {
+            try {
+                connectAndAuthenticateTunnel();
+                readTunnelFramesLoop();
+            } catch (Exception e) {
+                log.warn("[VPN Client] Tunnel disconnected: {}", e.getMessage());
+                closeTunnel();
+            }
+
+            if (running && properties.isAutoReconnect()) {
+                try {
+                    Thread.sleep(properties.getReconnectDelaySeconds() * 1000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    private void connectAndAuthenticateTunnel() throws Exception {
+        log.info("[VPN Client] Establishing TLS 1.3 tunnel to {}:{}", properties.getServerHost(), properties.getServerPort());
+
+        SSLContext sslContext = CertificateUtil.createSSLContext(
+                properties.getTruststorePath(),
+                properties.getTruststorePassword().toCharArray(),
+                properties.getTruststorePath(),
+                properties.getTruststorePassword().toCharArray()
+        );
+
+        SSLSocketFactory factory = sslContext.getSocketFactory();
+        long t0 = System.currentTimeMillis();
+        tunnelSocket = (SSLSocket) factory.createSocket(properties.getServerHost(), properties.getServerPort());
+        tunnelSocket.setEnabledProtocols(new String[]{"TLSv1.3"});
+        tunnelSocket.startHandshake();
+
+        tunnelOut = tunnelSocket.getOutputStream();
+        tunnelIn = tunnelSocket.getInputStream();
+        connected = true;
+
+        // Perform authentication
+        Frame authFrame = Frame.createAuthFrame(0, properties.getUsername(), properties.getPassword());
+        sendTunnelFrame(authFrame);
+
+        Frame resp = Frame.readFrom(tunnelIn);
+        if (resp == null || resp.getType() != MultiplexProtocol.FRAME_TYPE_AUTH_RESPONSE) {
+            throw new IOException("Server did not send AUTH_RESPONSE");
+        }
+
+        Object[] authResult = Frame.parseAuthResponsePayload(resp.getPayload());
+        boolean success = (Boolean) authResult[0];
+        String message = (String) authResult[1];
+
+        if (!success) {
+            authenticated = false;
+            throw new IOException("Authentication rejected: " + message);
+        }
+
+        authenticated = true;
+        latencyMs = Math.max(1, System.currentTimeMillis() - t0);
+        log.info("[VPN Client] SecureTunnel established & authenticated! RTT: {}ms", latencyMs);
+    }
+
+    private void readTunnelFramesLoop() throws IOException {
+        while (running && connected && tunnelIn != null) {
+            Frame frame = Frame.readFrom(tunnelIn);
+            if (frame == null) {
+                throw new IOException("Tunnel server closed connection (EOF)");
+            }
+
+            int streamId = frame.getStreamId();
+            switch (frame.getType()) {
+                case MultiplexProtocol.FRAME_TYPE_DATA:
+                    handleIncomingDataFrame(streamId, frame.getPayload());
+                    break;
+
+                case MultiplexProtocol.FRAME_TYPE_CLOSE:
+                    closeStream(streamId);
+                    break;
+
+                case MultiplexProtocol.FRAME_TYPE_PING:
+                    sendTunnelFrame(Frame.createPingFrame(streamId));
+                    break;
+
+                default:
+                    break;
+            }
+        }
+    }
+
+    private void handleIncomingDataFrame(int streamId, byte[] payload) {
+        if (!streamToClientOut.containsKey(streamId)) {
+            return; // late data for an already-closed stream
+        }
+        BlockingQueue<byte[]> queue = streamWriteQueues.computeIfAbsent(streamId, id -> {
+            LinkedBlockingQueue<byte[]> newQueue = new LinkedBlockingQueue<>(STREAM_QUEUE_CHUNKS);
+            Thread.ofVirtual().name("client-writer-" + id).start(() -> drainStreamQueue(id, newQueue));
+            return newQueue;
+        });
+        if (!queue.offer(payload)) {
+            // The local app stopped consuming: drop just this stream instead of
+            // blocking the shared tunnel reader.
+            log.warn("[VPN Client] Stream {} write queue full (local app not reading), closing stream", streamId);
+            disconnectLocalStream(streamId, "write queue full");
+            return;
+        }
+        totalBytesReceived.addAndGet(payload.length);
+        ProxiedConnection conn = activeConnections.get(streamId);
+        if (conn != null) {
+            conn.addBytesReceived(payload.length);
+        }
+    }
+
+    /** Pumps queued tunnel data into one local app socket; only this stream can block on it. */
+    private void drainStreamQueue(int streamId, BlockingQueue<byte[]> queue) {
+        try {
+            byte[] chunk;
+            while ((chunk = queue.poll(1, TimeUnit.SECONDS)) != null) {
+                OutputStream out = streamToClientOut.get(streamId);
+                if (out == null) {
+                    return; // stream closed while data was pending
+                }
+                out.write(chunk);
+                out.flush();
+            }
+        } catch (Exception e) {
+            log.info("[VPN Client] Stream {}: local writer ended: {}", streamId, e.getMessage());
+            disconnectLocalStream(streamId, "local write failed");
+        }
+    }
+
+    /** Closes one local stream locally and asks the server to stop its relay. */
+    private void disconnectLocalStream(int streamId, String reason) {
+        closeStream(streamId);
+        log.info("Dropping stream {}: {}", streamId, reason);
+        sendTunnelFrame(Frame.createCloseFrame(streamId));
+    }
+
+    private void proxyListenerLoop() {
+        try {
+            proxyServerSocket = new ServerSocket(properties.getLocalPort());
+            log.info("[VPN Client] Local Universal Proxy listening on 127.0.0.1:{}", properties.getLocalPort());
+
+            try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                while (running && !proxyServerSocket.isClosed()) {
+                    try {
+                        Socket clientSocket = proxyServerSocket.accept();
+                        executor.submit(() -> handleIncomingProxyClient(clientSocket));
+                    } catch (IOException e) {
+                        if (!running) break;
+                    }
+                }
+            }
+        } catch (IOException e) {
+            log.error("[VPN Client] Failed to bind local proxy port {}: {}", properties.getLocalPort(), e.getMessage());
+        }
+    }
+
+    /**
+     * Auto-detects protocol:
+     * - SOCKS5: byte 0x05
+     * - HTTP CONNECT (HTTPS tunneling): 'C'
+     * - Plain HTTP proxy: 'G', 'P', 'H', etc.
+     */
+    private void handleIncomingProxyClient(Socket clientSocket) {
+        try {
+            BufferedInputStream bis = new BufferedInputStream(clientSocket.getInputStream());
+            bis.mark(1024);
+            int firstByte = bis.read();
+
+            if (firstByte == -1) {
                 clientSocket.close();
                 return;
             }
 
-            handleRequest(clientSocket, in, out);
+            bis.reset();
 
-        } catch (IOException e) {
-            System.err.println("Client handling exception: " + e.getMessage());
+            if (firstByte == SOCKS_VERSION) {
+                // SOCKS5 Protocol
+                handleSocksFlow(clientSocket, bis, clientSocket.getOutputStream());
+            } else {
+                // HTTP / HTTPS Proxy Protocol (Used by Chrome, Edge, and Windows system proxy)
+                handleHttpProxyFlow(clientSocket, bis, clientSocket.getOutputStream());
+            }
+
+        } catch (Exception e) {
+            try { clientSocket.close(); } catch (Exception ignored) {}
         }
     }
 
-    private boolean handleGreeting(InputStream in, OutputStream out) throws IOException {
-        int version = in.read();
-        if (version != SOCKS_VERSION) return false;
+    // --- SOCKS5 HANDLER ---
+    private void handleSocksFlow(Socket clientSocket, InputStream in, OutputStream out) throws IOException {
+        int ver = in.read();
+        if (ver != SOCKS_VERSION) return;
 
         int nMethods = in.read();
-        if (nMethods <= 0) return false;
+        if (nMethods <= 0) return;
 
         byte[] methods = new byte[nMethods];
-        int read = in.read(methods);
-        if (read != nMethods) return false;
+        in.read(methods);
 
-        boolean supportsNoAuth = false;
-        for (byte method : methods) {
-            if (method == METHOD_NO_AUTH) {
-                supportsNoAuth = true;
-                break;
-            }
+        boolean hasNoAuth = false;
+        boolean hasUserPass = false;
+        for (byte m : methods) {
+            if (m == METHOD_NO_AUTH) hasNoAuth = true;
+            if (m == METHOD_USER_PASS) hasUserPass = true;
         }
 
-        if (supportsNoAuth) {
+        if (hasNoAuth) {
             out.write(new byte[]{SOCKS_VERSION, METHOD_NO_AUTH});
             out.flush();
-            return true;
+        } else if (hasUserPass) {
+            out.write(new byte[]{SOCKS_VERSION, METHOD_USER_PASS});
+            out.flush();
+            in.read(); // ver
+            int ulen = in.read();
+            in.read(new byte[ulen]);
+            int plen = in.read();
+            in.read(new byte[plen]);
+            out.write(new byte[]{0x01, 0x00});
+            out.flush();
         } else {
             out.write(new byte[]{SOCKS_VERSION, (byte) 0xFF});
             out.flush();
-            return false;
+            clientSocket.close();
+            return;
         }
-    }
 
-    private void handleRequest(Socket clientSocket, InputStream in, OutputStream out) throws IOException {
-        int version = in.read();
+        int sVer = in.read();
         int cmd = in.read();
         int rsv = in.read();
         int atyp = in.read();
 
-        if (version != SOCKS_VERSION) return;
-
-        if (cmd != CMD_CONNECT) {
-            sendReply(out, REP_CMD_NOT_SUPPORTED, null, 0);
+        if (sVer != SOCKS_VERSION || cmd != CMD_CONNECT) {
+            sendSocksReply(out, REP_CMD_NOT_SUPPORTED, null, 0);
             clientSocket.close();
             return;
         }
 
-        String targetAddress = "";
-        byte[] addressBytes = null;
+        String targetHost;
+        byte[] addressBytes = new byte[4];
 
         if (atyp == ATYP_IPV4) {
-            addressBytes = new byte[4];
             in.read(addressBytes);
-            targetAddress = InetAddress.getByAddress(addressBytes).getHostAddress();
+            targetHost = InetAddress.getByAddress(addressBytes).getHostAddress();
         } else if (atyp == ATYP_DOMAINNAME) {
-            int domainLength = in.read();
-            byte[] domainBytes = new byte[domainLength];
-            in.read(domainBytes);
-            targetAddress = new String(domainBytes, StandardCharsets.UTF_8);
-            addressBytes = new byte[]{0,0,0,0};
+            int len = in.read();
+            byte[] dBytes = new byte[len];
+            in.read(dBytes);
+            targetHost = new String(dBytes, StandardCharsets.UTF_8);
         } else if (atyp == ATYP_IPV6) {
-            addressBytes = new byte[16];
-            in.read(addressBytes);
-            targetAddress = InetAddress.getByAddress(addressBytes).getHostAddress();
+            byte[] ip6 = new byte[16];
+            in.read(ip6);
+            targetHost = InetAddress.getByAddress(ip6).getHostAddress();
         } else {
-            sendReply(out, REP_SERVER_FAILURE, null, 0);
+            sendSocksReply(out, REP_SERVER_FAILURE, null, 0);
             clientSocket.close();
             return;
         }
 
-        int portHigh = in.read();
-        int portLow = in.read();
-        int targetPort = ((portHigh & 0xFF) << 8) | (portLow & 0xFF);
+        int pHigh = in.read();
+        int pLow = in.read();
+        int targetPort = ((pHigh & 0xFF) << 8) | (pLow & 0xFF);
 
-        System.out.println("[Client] SOCKS request to connect to " + targetAddress + ":" + targetPort);
-
-        try {
-            // Create SSLContext that trusts the server's certificate
-            SSLContext sslContext = CertificateUtil.createSSLContext(
-                TRUSTSTORE_PATH,
-                TRUSTSTORE_PASSWORD.toCharArray(),
-                TRUSTSTORE_PATH,
-                TRUSTSTORE_PASSWORD.toCharArray()
-            );
-            SSLSocketFactory sslSocketFactory = sslContext.getSocketFactory();
-
-            // Connect to SecureTunnel server using TLS instead of plain TCP
-            SSLSocket tunnelSocket = (SSLSocket) sslSocketFactory.createSocket(
-                TUNNEL_SERVER_HOST, TUNNEL_SERVER_PORT);
-
-            // Perform TLS handshake
-            tunnelSocket.startHandshake();
-            System.out.println("[Client] TLS handshake completed with tunnel server");
-
-            // Process multiplexed frames from the tunnel server
-            InputStream tunnelIn = tunnelSocket.getInputStream();
-            OutputStream tunnelOut = tunnelSocket.getOutputStream();
-
-            // Handle this SOCKS request by opening a new stream
-            int streamId = allocateStreamId(clientSocket);
-            System.out.println("[Client] Allocated stream ID " + streamId + " for SOCKS request to " + targetAddress + ":" + targetPort);
-
-            // Send OPEN frame to request stream to target
-            Frame openFrame = Frame.createOpenFrame(streamId, targetAddress, targetPort);
-            tunnelOut.write(openFrame.serialize());
-            tunnelOut.flush();
-
-            // Start processing incoming frames from tunnel server
-            Thread frameProcessor = Thread.ofVirtual().start(() -> {
-                processTunnelFrames(tunnelIn, tunnelOut, streamId, clientSocket);
-            });
-
-            // Relay data from SOCKS client to tunnel server (will be sent as DATA frames)
-            Thread clientToTunnelThread = Thread.ofVirtual().start(() -> {
-                relayClientToTunnel(in, tunnelOut, streamId);
-            });
-
-            // Wait for threads to complete
-            try {
-                frameProcessor.join();
-                clientToTunnelThread.join();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-
-            // Clean up
-            tunnelSocket.close();
+        if (!waitForTunnelReady(3000)) {
+            sendSocksReply(out, REP_SERVER_FAILURE, null, 0);
             clientSocket.close();
-
-        } catch (Exception e) {
-            System.err.println("Failed to connect to tunnel server via TLS: " + e.getMessage());
-            e.printStackTrace();
-            sendReply(out, REP_SERVER_FAILURE, addressBytes, targetPort);
-            clientSocket.close();
+            return;
         }
-    }
 
-    /**
-     * Allocates a new stream ID and associates it with a SOCKS client socket.
-     * @param clientSocket The SOCKS client socket
-     * @return The allocated stream ID
-     */
-    private int allocateStreamId(Socket clientSocket) {
         int streamId = nextStreamId.getAndIncrement();
-        try {
-            streamToClientOut.put(streamId, clientSocket.getOutputStream());
-            streamToClientSocket.put(streamId, clientSocket);
-        } catch (IOException e) {
-            // If we can't get the output stream, we'll still use the streamId
-            // but relay will need to handle this case
-            System.err.println("[Client] Warning: Could not get output stream for streamId " + streamId);
-        }
-        return streamId;
+        streamToClientOut.put(streamId, out);
+        streamToClientSocket.put(streamId, clientSocket);
+
+        ProxiedConnection conn = new ProxiedConnection(streamId, targetHost + ":" + targetPort, "SOCKS5");
+        activeConnections.put(streamId, conn);
+
+        // Tunnel OPEN
+        sendTunnelFrame(Frame.createOpenFrame(streamId, targetHost, targetPort));
+        sendSocksReply(out, REP_SUCCESS, addressBytes, targetPort);
+
+        relaySocketToTunnel(in, streamId, conn);
     }
 
     /**
-     * Processes frames incoming from the tunnel server.
-     * @param tunnelIn Input stream from tunnel server
-     * @param tunnelOut Output stream to tunnel server
-     * @param expectedStreamId The stream ID we're expecting data for (for initial correlation)
-     * @param clientSocket The original SOCKS client socket
+     * Reads a single line (terminated by \r\n or \n) directly from the InputStream
+     * without using BufferedReader, which would steal bytes from the underlying stream.
      */
-    private void processTunnelFrames(InputStream tunnelIn, OutputStream tunnelOut, int expectedStreamId, Socket clientSocket) {
-        try {
-            // Frame parser state
-            byte[] lengthBuffer = new byte[4]; // 4 bytes for frame length
-            int lengthPos = 0;
-            int expectedFrameLength = -1;
-            byte[] frameBuffer = null;
-            int framePos = 0;
-
-            while (!Thread.currentThread().isInterrupted() && tunnelSocketIsValid(tunnelIn)) {
-                // Read bytes until we have a complete frame
-                int bytesRead = tunnelIn.read();
-                if (bytesRead == -1) {
-                    // End of stream
-                    break;
+    private String readHttpLine(InputStream in) throws IOException {
+        ByteArrayOutputStream lineBuf = new ByteArrayOutputStream(256);
+        int prev = -1;
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') {
+                // Remove trailing \r if present
+                byte[] bytes = lineBuf.toByteArray();
+                int len = bytes.length;
+                if (len > 0 && bytes[len - 1] == '\r') {
+                    return new String(bytes, 0, len - 1, StandardCharsets.ISO_8859_1);
                 }
-
-                byte b = (byte) bytesRead;
-
-                if (expectedFrameLength == -1) {
-                    // We're reading the length field
-                    lengthBuffer[lengthPos++] = b;
-                    if (lengthPos == 4) {
-                        // We have the full length field
-                        expectedFrameLength = ((lengthBuffer[0] & 0xFF) << 24) |
-                                            ((lengthBuffer[1] & 0xFF) << 16) |
-                                            ((lengthBuffer[2] & 0xFF) << 8) |
-                                            (lengthBuffer[3] & 0xFF);
-
-                        // Validate length (reasonable bounds)
-                        if (expectedFrameLength < 0 || expectedFrameLength > 16 * 1024) { // 16KB max frame
-                            System.err.println("[Client] Invalid frame length: " + expectedFrameLength);
-                            break;
-                        }
-
-                        frameBuffer = new byte[expectedFrameLength];
-                        framePos = 0;
-                    }
-                } else {
-                    // We're reading the frame content
-                    frameBuffer[framePos++] = b;
-                    if (framePos == expectedFrameLength) {
-                        // We have a complete frame, process it
-                        processTunnelFrame(tunnelOut, frameBuffer, clientSocket);
-
-                        // Reset for next frame
-                        expectedFrameLength = -1;
-                        lengthPos = 0;
-                    }
-                }
+                return new String(bytes, StandardCharsets.ISO_8859_1);
             }
-        } catch (IOException e) {
-            // Connection closed or error
-            System.err.println("[Client] Tunnel frame processing error: " + e.getMessage());
-        } finally {
-            cleanupClientConnection(clientSocket);
+            lineBuf.write(b);
         }
+        // If stream ended without newline, return what we have or null
+        if (lineBuf.size() == 0) return null;
+        return lineBuf.toString(StandardCharsets.ISO_8859_1);
     }
 
-    private boolean tunnelSocketIsValid(InputStream tunnelIn) throws IOException {
-        return tunnelIn != null;
-    }
-
-    /**
-     * Processes a single frame from the tunnel server.
-     * @param tunnelOut Output stream to send responses back to tunnel server
-     * @param frameData The complete frame data (including length header)
-     * @param clientSocket The original SOCKS client socket
-     * @throws IOException If there's an I/O error
-     */
-    private void processTunnelFrame(OutputStream tunnelOut, byte[] frameData, Socket clientSocket) throws IOException {
-        if (frameData.length < MultiplexProtocol.HEADER_SIZE) {
-            System.err.println("[Client] Frame too short: " + frameData.length);
+    // --- HTTP / HTTPS CONNECT PROXY HANDLER ---
+    private void handleHttpProxyFlow(Socket clientSocket, InputStream in, OutputStream out) throws IOException {
+        // Read HTTP request line byte-by-byte to avoid BufferedReader stealing bytes
+        String requestLine = readHttpLine(in);
+        if (requestLine == null || requestLine.isBlank()) {
+            clientSocket.close();
             return;
         }
 
-        // Parse frame header
-        byte type = frameData[4];
-        int streamId = ((frameData[5] & 0xFF) << 24) |
-                       ((frameData[6] & 0xFF) << 16) |
-                       ((frameData[7] & 0xFF) << 8) |
-                       (frameData[8] & 0xFF);
-
-        int payloadStart = MultiplexProtocol.HEADER_SIZE;
-        byte[] payload = new byte[frameData.length - payloadStart];
-        System.arraycopy(frameData, payloadStart, payload, 0, payload.length);
-
-        System.out.println("[Client] Received frame: type=0x" + Integer.toHexString(type & 0xFF) +
-                          ", streamId=" + streamId + ", payloadLength=" + payload.length);
-
-        // Handle the frame based on its type
-        switch (type) {
-            case MultiplexProtocol.FRAME_TYPE_DATA:
-                handleTunnelDataFrame(streamId, payload, clientSocket);
-                break;
-            case MultiplexProtocol.FRAME_TYPE_CLOSE:
-                handleTunnelCloseFrame(streamId, clientSocket);
-                break;
-            case MultiplexProtocol.FRAME_TYPE_PING:
-                handleTunnelPingFrame(tunnelOut, streamId);
-                break;
-            default:
-                System.err.println("[Client] Unknown frame type: 0x" + Integer.toHexString(type & 0xFF));
-                break;
+        String[] parts = requestLine.split(" ");
+        if (parts.length < 2) {
+            clientSocket.close();
+            return;
         }
-    }
 
-    private void handleTunnelDataFrame(int streamId, byte[] payload, Socket clientSocket) {
-        OutputStream clientOut = streamToClientOut.get(streamId);
-        if (clientOut != null && !clientSocket.isClosed()) {
-            try {
-                clientOut.write(payload);
-                clientOut.flush();
-            } catch (IOException e) {
-                System.err.println("[Client] Error writing to SOCKS client for stream " + streamId + ": " + e.getMessage());
-                // Remove the stream on error
-                removeStream(streamId, clientSocket);
+        String method = parts[0].toUpperCase();
+        String uri = parts[1];
+
+        String targetHost;
+        int targetPort;
+
+        if ("CONNECT".equals(method)) {
+            // HTTPS Tunneling: e.g. CONNECT www.google.com:443 HTTP/1.1
+            String[] hostPort = uri.split(":");
+            targetHost = hostPort[0];
+            targetPort = hostPort.length > 1 ? Integer.parseInt(hostPort[1]) : 443;
+
+            // Discard rest of HTTP headers until empty line
+            String headerLine;
+            while ((headerLine = readHttpLine(in)) != null && !headerLine.isEmpty()) {}
+
+            if (!waitForTunnelReady(3000)) {
+                out.write("HTTP/1.1 502 Bad Gateway\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                out.flush();
+                clientSocket.close();
+                return;
             }
+
+            int streamId = nextStreamId.getAndIncrement();
+            streamToClientOut.put(streamId, out);
+            streamToClientSocket.put(streamId, clientSocket);
+
+            ProxiedConnection conn = new ProxiedConnection(streamId, targetHost + ":" + targetPort, "HTTPS");
+            activeConnections.put(streamId, conn);
+
+            // Open tunnel stream
+            sendTunnelFrame(Frame.createOpenFrame(streamId, targetHost, targetPort));
+
+            // Return 200 Connection Established to browser
+            out.write("HTTP/1.1 200 Connection Established\r\nProxy-Agent: SecureTunnel/2.0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+            out.flush();
+
+            relaySocketToTunnel(in, streamId, conn);
+
         } else {
-            System.err.println("[Client] DATA received for unknown or closed stream " + streamId);
+            // Plain HTTP Proxy: e.g. GET http://example.com/index.html HTTP/1.1
+            int schemeIdx = uri.indexOf("://");
+            String hostAndPath = schemeIdx != -1 ? uri.substring(schemeIdx + 3) : uri;
+            int slashIdx = hostAndPath.indexOf('/');
+            String hostPart = slashIdx != -1 ? hostAndPath.substring(0, slashIdx) : hostAndPath;
+            String path = slashIdx != -1 ? hostAndPath.substring(slashIdx) : "/";
+
+            String[] hostPort = hostPart.split(":");
+            targetHost = hostPort[0];
+            targetPort = hostPort.length > 1 ? Integer.parseInt(hostPort[1]) : 80;
+
+            if (!waitForTunnelReady(3000)) {
+                out.write("HTTP/1.1 502 Bad Gateway\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                out.flush();
+                clientSocket.close();
+                return;
+            }
+
+            int streamId = nextStreamId.getAndIncrement();
+            streamToClientOut.put(streamId, out);
+            streamToClientSocket.put(streamId, clientSocket);
+
+            ProxiedConnection conn = new ProxiedConnection(streamId, targetHost + ":" + targetPort, "HTTP");
+            activeConnections.put(streamId, conn);
+
+            sendTunnelFrame(Frame.createOpenFrame(streamId, targetHost, targetPort));
+
+            // Rewrite request line: strip full URI to relative path for the target server
+            // e.g. "GET http://example.com/index.html HTTP/1.1" -> "GET /index.html HTTP/1.1"
+            String httpVersion = parts.length > 2 ? parts[2] : "HTTP/1.1";
+            ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
+            headerBuf.write((method + " " + path + " " + httpVersion + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+
+            // Read and forward remaining headers
+            boolean hasHost = false;
+            String headerLine;
+            while ((headerLine = readHttpLine(in)) != null && !headerLine.isEmpty()) {
+                // Skip proxy-specific headers
+                String lower = headerLine.toLowerCase();
+                if (lower.startsWith("proxy-connection:") || lower.startsWith("proxy-authorization:")) {
+                    continue;
+                }
+                if (lower.startsWith("host:")) {
+                    hasHost = true;
+                }
+                headerBuf.write((headerLine + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+            }
+
+            // Add Host header if missing
+            if (!hasHost) {
+                String hostHeader = targetPort == 80 ? targetHost : targetHost + ":" + targetPort;
+                headerBuf.write(("Host: " + hostHeader + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+            }
+
+            // Add Connection: close to avoid keep-alive complications
+            headerBuf.write("Connection: close\r\n".getBytes(StandardCharsets.ISO_8859_1));
+            headerBuf.write("\r\n".getBytes(StandardCharsets.ISO_8859_1));
+
+            byte[] initHeaders = headerBuf.toByteArray();
+            sendTunnelFrame(Frame.createDataFrame(streamId, initHeaders));
+            totalBytesSent.addAndGet(initHeaders.length);
+            conn.addBytesSent(initHeaders.length);
+
+            relaySocketToTunnel(in, streamId, conn);
         }
     }
 
-    private void handleTunnelCloseFrame(int streamId, Socket clientSocket) {
-        System.out.println("[Client] CLOSE received for stream " + streamId);
-        removeStream(streamId, clientSocket);
+    private boolean waitForTunnelReady(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while ((!connected || !authenticated) && System.currentTimeMillis() < deadline) {
+            try { Thread.sleep(100); } catch (InterruptedException ignored) {}
+        }
+        return connected && authenticated;
     }
 
-    private void handleTunnelPingFrame(OutputStream tunnelOut, int streamId) throws IOException {
-        // Echo back the PING frame
-        Frame pongFrame = MultiplexProtocol.Frame.createPingFrame(streamId);
-        tunnelOut.write(pongFrame.serialize());
-        tunnelOut.flush();
-    }
-
-    /**
-     * Relays data from SOCKS client to tunnel server as DATA frames.
-     * @param clientIn Input stream from SOCKS client
-     * @param tunnelOut Output stream to tunnel server
-     * @param streamId Stream ID for this connection
-     */
-    private void relayClientToTunnel(InputStream clientIn, OutputStream tunnelOut, int streamId) {
+    private void relaySocketToTunnel(InputStream in, int streamId, ProxiedConnection conn) {
+        long forwarded = 0;
         try {
             byte[] buffer = new byte[8192];
-            int bytesRead;
-            while ((bytesRead = clientIn.read(buffer)) != -1) {
-                // Create a DATA frame for this stream
-                Frame dataFrame = MultiplexProtocol.Frame.createDataFrame(streamId,
-                        java.util.Arrays.copyOf(buffer, bytesRead));
-                tunnelOut.write(dataFrame.serialize());
-                tunnelOut.flush();
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                byte[] chunk = java.util.Arrays.copyOf(buffer, n);
+                sendTunnelFrame(Frame.createDataFrame(streamId, chunk));
+                totalBytesSent.addAndGet(n);
+                conn.addBytesSent(n);
+                forwarded += n;
             }
+            log.debug("Relay for stream {} ended: local EOF after {} bytes", streamId, forwarded);
         } catch (IOException e) {
-            // Client connection closed or error
-            System.err.println("[Client] SOCKS client error for stream " + streamId + ": " + e.getMessage());
+            log.debug("Relay for stream {} ended: IOException {} after {} bytes", streamId, e, forwarded);
         } finally {
-            // Clean up this stream when client connection ends
-            removeStream(streamId, null); // null clientSocket means we don't try to access it
+            closeStream(streamId);
+            sendTunnelFrame(Frame.createCloseFrame(streamId));
         }
     }
 
-    /**
-     * Removes a stream and closes associated resources.
-     * @param streamId Stream ID to remove
-     * @param clientSocket Optional SOCKS client socket to close (null if already handled elsewhere)
-     */
-    private void removeStream(int streamId, Socket clientSocket) {
-        // Close client socket if provided and not already closed
-        if (clientSocket != null) {
-            try {
-                if (!clientSocket.isClosed()) {
-                    clientSocket.close();
-                }
-            } catch (IOException e) {
-                // Ignore close errors
-            }
-        }
-
-        // Remove client stream references
-        streamToClientOut.remove(streamId);
-        streamToClientSocket.remove(streamId);
-
-        System.out.println("[Client] Stream " + streamId + " closed and cleaned up");
-    }
-
-    /**
-     * Cleans up resources associated with a client socket when the connection ends.
-     * @param clientSocket The SOCKS client socket to clean up
-     */
-    private void cleanupClientConnection(Socket clientSocket) {
-        // Find and remove any streams associated with this client socket
-        // This is a bit tricky without reverse mapping, but we'll rely on individual stream cleanup
-        // when frame processing ends or errors occur
-    }
-
-    private void sendReply(OutputStream out, byte rep, byte[] bindAddr, int bindPort) throws IOException {
+    private void sendSocksReply(OutputStream out, byte rep, byte[] bindAddr, int bindPort) throws IOException {
         out.write(SOCKS_VERSION);
         out.write(rep);
         out.write(0x00);
         out.write(ATYP_IPV4);
-
-        if (bindAddr != null && bindAddr.length == 4) {
-            out.write(bindAddr);
-        } else {
-            out.write(new byte[]{0,0,0,0});
-        }
-
+        out.write(bindAddr != null && bindAddr.length == 4 ? bindAddr : new byte[]{0, 0, 0, 0});
         out.write((bindPort >> 8) & 0xFF);
         out.write(bindPort & 0xFF);
         out.flush();
     }
 
-    /**
-     * Ensures that a truststore exists for the client to trust the server's certificate.
-     * For Stage 4, truststore should be created externally using keytool.
-     */
-    private void ensureTruststoreExists() {
-        File truststoreFile = new File(TRUSTSTORE_PATH);
-        if (!truststoreFile.exists()) {
-            System.err.println("WARNING: Truststore not found at: " + TRUSTSTORE_PATH);
-            System.err.println("For proper TLS validation, please create a truststore containing the server's certificate:");
-            System.err.println("  keytool -exportcert -alias " + "servertls" + " -keystore server.p12");
-            System.err.println("    -storepass changeit -file server.cer");
-            System.err.println("  keytool -importcert -alias servertls -keystore client.truststore");
-            System.err.println("    -storepass changeit -trustcacerts -noprompt -file server.cer");
-            System.err.println("Using trust-all fallback for development (NOT SECURE - for testing only)");
-        } else {
-            System.out.println("Using existing truststore from: " + TRUSTSTORE_PATH);
+    public void sendTunnelFrame(Frame frame) {
+        if (!connected || tunnelOut == null) return;
+        try {
+            synchronized (tunnelWriteLock) {
+                frame.writeTo(tunnelOut);
+            }
+        } catch (IOException e) {
+            closeTunnel();
         }
     }
+
+    private void closeStream(int streamId) {
+        streamWriteQueues.remove(streamId);
+        streamToClientOut.remove(streamId);
+        Socket sock = streamToClientSocket.remove(streamId);
+        if (sock != null) {
+            try { sock.close(); } catch (IOException ignored) {}
+        }
+        ProxiedConnection conn = activeConnections.remove(streamId);
+        if (conn != null) {
+            conn.setStatus("CLOSED");
+        }
+    }
+
+    private void closeTunnel() {
+        connected = false;
+        authenticated = false;
+        if (tunnelSocket != null) {
+            try { tunnelSocket.close(); } catch (IOException ignored) {}
+        }
+        for (Integer sid : streamToClientSocket.keySet()) {
+            closeStream(sid);
+        }
+    }
+
+    private void ensureTruststoreExists() {
+        File ts = new File(properties.getTruststorePath());
+        if (!ts.exists()) {
+            log.error("Truststore file not found at: {}", ts.getAbsolutePath());
+        }
+    }
+
+    // --- Getters & Settings ---
+    public boolean isConnected() { return connected; }
+    public boolean isAuthenticated() { return authenticated; }
+    public long getLatencyMs() { return latencyMs; }
+    public long getTotalBytesSent() { return totalBytesSent.get(); }
+    public long getTotalBytesReceived() { return totalBytesReceived.get(); }
+    public long getCurrentDownloadBps() { return currentDownloadBps; }
+    public long getCurrentUploadBps() { return currentUploadBps; }
+    public int getActiveConnections() { return activeConnections.size(); }
+    public Collection<ProxiedConnection> getActiveConnectionList() { return activeConnections.values(); }
+
+    public boolean isAutoSystemProxy() { return autoSystemProxy; }
+    public void setAutoSystemProxy(boolean auto) { this.autoSystemProxy = auto; }
 }

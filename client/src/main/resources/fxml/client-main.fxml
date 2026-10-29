@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.chart.CategoryAxis?>
+<?import javafx.scene.chart.LineChart?>
+<?import javafx.scene.chart.NumberAxis?>
+<?import javafx.scene.control.*?>
+<?import javafx.scene.layout.*?>
+
+<BorderPane xmlns="http://javafx.com/javafx/21" xmlns:fx="http://javafx.com/fxml/1"
+            fx:controller="com.securetunnel.client.fx.ClientController"
+            prefHeight="720.0" prefWidth="950.0" styleClass="root">
+
+    <!-- Top Header -->
+    <top>
+        <HBox alignment="CENTER_LEFT" spacing="12" style="-fx-background-color: #121421; -fx-padding: 12 24;">
+            <Label text="🛡 SecureTunnel" styleClass="app-title" />
+            <Label text="VPN Edition" styleClass="app-badge" />
+            <Region HBox.hgrow="ALWAYS" />
+            <Label fx:id="lblSystemProxyStatus" text="Windows Proxy: Ready" style="-fx-text-fill: #7986a3; -fx-font-size: 12px;" />
+            <Separator orientation="VERTICAL" />
+            <Label fx:id="lblHeaderBadge" text="● DISCONNECTED" style="-fx-text-fill: #f38ba8; -fx-font-weight: bold; -fx-font-size: 13px;" />
+        </HBox>
+    </top>
+
+    <!-- Center Content -->
+    <center>
+        <VBox spacing="16" style="-fx-padding: 20;">
+
+            <!-- Main Hero VPN Control Card -->
+            <VBox spacing="18" styleClass="vpn-hero-card">
+                <HBox spacing="25" alignment="CENTER_LEFT">
+
+                    <!-- Big Circular VPN Toggle Button -->
+                    <Button fx:id="btnConnectToggle" text="CONNECT" onAction="#handleConnectToggle" styleClass="vpn-toggle-btn" />
+
+                    <!-- Connection Status Information -->
+                    <VBox spacing="6" HBox.hgrow="ALWAYS">
+                        <Label fx:id="lblVpnStatusTitle" text="DISCONNECTED — UNPROTECTED" styleClass="vpn-status-title" />
+                        <Label fx:id="lblVpnStatusSub" text="Your web traffic is exposed. Click CONNECT to encrypt with TLS 1.3." styleClass="vpn-status-subtitle" />
+
+                        <!-- Quick Action Bar -->
+                        <HBox spacing="15" alignment="CENTER_LEFT" style="-fx-padding: 8 0 0 0;">
+                            <Button fx:id="btnBrowseWeb" text="🌐 Launch Web Browser" onAction="#handleLaunchBrowser" styleClass="btn-action-primary" />
+                            <CheckBox fx:id="chkAutoProxy" text="Auto-Route Windows System Proxy" selected="true" onAction="#handleToggleAutoProxy" />
+                        </HBox>
+                    </VBox>
+                </HBox>
+
+                <Separator />
+
+                <!-- 4 Live Metric Badges -->
+                <HBox spacing="14">
+                    <VBox styleClass="metric-box" HBox.hgrow="ALWAYS">
+                        <Label text="DOWNLOAD SPEED" styleClass="metric-label" />
+                        <Label fx:id="lblDownSpeed" text="0.0 KB/s" styleClass="metric-value" style="-fx-text-fill: #00e699;" />
+                    </VBox>
+                    <VBox styleClass="metric-box" HBox.hgrow="ALWAYS">
+                        <Label text="UPLOAD SPEED" styleClass="metric-label" />
+                        <Label fx:id="lblUpSpeed" text="0.0 KB/s" styleClass="metric-value" style="-fx-text-fill: #3d71ff;" />
+                    </VBox>
+                    <VBox styleClass="metric-box" HBox.hgrow="ALWAYS">
+                        <Label text="PING / LATENCY" styleClass="metric-label" />
+                        <Label fx:id="lblPing" text="-- ms" styleClass="metric-value" />
+                    </VBox>
+                    <VBox styleClass="metric-box" HBox.hgrow="ALWAYS">
+                        <Label text="ACTIVE STREAMS" styleClass="metric-label" />
+                        <Label fx:id="lblActiveStreams" text="0" styleClass="metric-value" />
+                    </VBox>
+                    <VBox styleClass="metric-box" HBox.hgrow="ALWAYS">
+                        <Label text="TOTAL TRANSFERRED" styleClass="metric-label" />
+                        <Label fx:id="lblDataTransferred" text="0 B" styleClass="metric-value" />
+                    </VBox>
+                </HBox>
+            </VBox>
+
+            <!-- Lower TabPane: Web Traffic, Speed Chart, Settings, Logs -->
+            <TabPane tabClosingPolicy="UNAVAILABLE" VBox.vgrow="ALWAYS">
+
+                <!-- TAB 1: LIVE WEB TRAFFIC -->
+                <Tab text="🌐 Live Web Traffic">
+                    <VBox spacing="10" style="-fx-padding: 12;">
+                        <HBox spacing="10" alignment="CENTER_LEFT">
+                            <Label text="Active and recent proxied web connections:" style="-fx-text-fill: #8f9bb3;" />
+                            <Region HBox.hgrow="ALWAYS" />
+                            <Label text="Universal Proxy: SOCKS5 &amp; HTTP/HTTPS on port 1080" style="-fx-text-fill: #61afef; -fx-font-weight: bold;" />
+                        </HBox>
+                        <TableView fx:id="tblConnections" VBox.vgrow="ALWAYS">
+                            <columns>
+                                <TableColumn fx:id="colStreamId" text="Stream ID" prefWidth="90" />
+                                <TableColumn fx:id="colDestination" text="Destination Host / Domain" prefWidth="300" />
+                                <TableColumn fx:id="colProtocol" text="Protocol" prefWidth="90" />
+                                <TableColumn fx:id="colDuration" text="Duration (s)" prefWidth="100" />
+                                <TableColumn fx:id="colBytesSent" text="Uploaded" prefWidth="120" />
+                                <TableColumn fx:id="colBytesReceived" text="Downloaded" prefWidth="120" />
+                                <TableColumn fx:id="colStatus" text="Status" prefWidth="90" />
+                            </columns>
+                            <columnResizePolicy>
+                                <TableView fx:constant="CONSTRAINED_RESIZE_POLICY" />
+                            </columnResizePolicy>
+                        </TableView>
+                    </VBox>
+                </Tab>
+
+                <!-- TAB 2: LIVE SPEED GRAPH -->
+                <Tab text="📈 Live Speed Chart">
+                    <VBox spacing="10" style="-fx-padding: 12;">
+                        <LineChart fx:id="chartThroughput" animated="false" VBox.vgrow="ALWAYS" legendVisible="true">
+                            <xAxis>
+                                <CategoryAxis fx:id="chartXAxis" label="Time" />
+                            </xAxis>
+                            <yAxis>
+                                <NumberAxis fx:id="chartYAxis" label="Speed (KB/s)" />
+                            </yAxis>
+                        </LineChart>
+                    </VBox>
+                </Tab>
+
+                <!-- TAB 3: VPN GATEWAY & SETTINGS -->
+                <Tab text="⚙ Gateway &amp; Settings">
+                    <VBox spacing="16" style="-fx-padding: 20; -fx-max-width: 650;">
+                        <Label text="Tunnel Gateway Mode" style="-fx-font-weight: bold; -fx-font-size: 15px; -fx-text-fill: #ffffff;" />
+
+                        <VBox spacing="10" style="-fx-background-color: #16192b; -fx-padding: 15; -fx-background-radius: 8;">
+                            <RadioButton fx:id="rbLocalGateway" text="Built-in Secure Node (Zero Configuration - Runs background engine automatically)" selected="true">
+                                <toggleGroup>
+                                    <ToggleGroup fx:id="gatewayToggleGroup" />
+                                </toggleGroup>
+                            </RadioButton>
+                            <RadioButton fx:id="rbRemoteGateway" text="Custom Remote Gateway (Connect to external SecureTunnel Server)" toggleGroup="$gatewayToggleGroup" />
+                        </VBox>
+
+                        <Label text="Connection Details" style="-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: #ffffff;" />
+                        <GridPane hgap="12" vgap="12">
+                            <Label text="Gateway Host:" GridPane.rowIndex="0" GridPane.columnIndex="0" />
+                            <TextField fx:id="txtServerHost" text="127.0.0.1" prefWidth="180" GridPane.rowIndex="0" GridPane.columnIndex="1" />
+
+                            <Label text="Tunnel Port:" GridPane.rowIndex="0" GridPane.columnIndex="2" />
+                            <TextField fx:id="txtServerPort" text="8443" prefWidth="80" GridPane.rowIndex="0" GridPane.columnIndex="3" />
+
+                            <Label text="Local Proxy Port:" GridPane.rowIndex="1" GridPane.columnIndex="0" />
+                            <TextField fx:id="txtLocalPort" text="1080" prefWidth="180" GridPane.rowIndex="1" GridPane.columnIndex="1" />
+
+                            <Label text="Username:" GridPane.rowIndex="2" GridPane.columnIndex="0" />
+                            <TextField fx:id="txtUsername" text="admin" prefWidth="180" GridPane.rowIndex="2" GridPane.columnIndex="1" />
+
+                            <Label text="Password:" GridPane.rowIndex="2" GridPane.columnIndex="2" />
+                            <PasswordField fx:id="txtPassword" text="admin" prefWidth="180" GridPane.rowIndex="2" GridPane.columnIndex="3" />
+                        </GridPane>
+                    </VBox>
+                </Tab>
+
+                <!-- TAB 4: SECURITY LOGS -->
+                <Tab text="📜 Activity &amp; Security Log">
+                    <VBox spacing="10" style="-fx-padding: 12;">
+                        <HBox spacing="10" alignment="CENTER_LEFT">
+                            <Label text="Log Filter:" />
+                            <ComboBox fx:id="cmbLogLevel" prefWidth="110" />
+                            <Region HBox.hgrow="ALWAYS" />
+                            <Button text="Clear Log" onAction="#handleClearLogs" styleClass="btn-action-secondary" />
+                        </HBox>
+                        <TextArea fx:id="txtLogs" editable="false" wrapText="true" VBox.vgrow="ALWAYS" />
+                    </VBox>
+                </Tab>
+
+            </TabPane>
+
+        </VBox>
+    </center>
+</BorderPane>

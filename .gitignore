@@ -36,3 +36,8 @@ build/
 
 ### Others ###
 *.log
+logs/
+*.db
+*.db-shm
+*.db-wal
+frozen-*.txt

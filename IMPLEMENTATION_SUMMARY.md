@@ -1,47 +1,74 @@
-SECURE TUNNEL PIPELINE DIAGRAM (After Stages 2 & 3)
-====================================================
+# SecureTunnel — Implementation Summary
 
-[CLIENT SIDE]                                       [SERVER SIDE]                                       [TARGET SERVER]
-                                                                                                          
-+------------------+    SOCKS5 (plain)    +------------------+    TLS 1.3 Encrypted    +------------------+    TCP (plain)    +------------------+
-|                  | -----------------> |                  | <====================> |                  | -------------> |                  |
-|  SOCKS5 Client   |                    |  TLS Client      |                        |  TLS Server      |                |  Target Server   |
-|  (Local Proxy)   |                    |  (Outbound)      |                        |  (Inbound)       |                |                  |
-|                  | <----------------- |                  | <====================> |                  | <------------- |                  |
-|                  |    SOCKS5 (plain)    |                  |    TLS 1.3 Encrypted    |                  |    TCP (plain)    |                  |
-+------------------+                     +------------------+                        +------------------+                 +------------------+
-                                                                                                          
-Legend:
----------
-SOCKS5 (plain):    Standard SOCKS5 protocol communication (client to local proxy)
-TLS 1.3 Encrypted: Secure communication using TLS 1.3 between client and tunnel server
-TCP (plain):       Standard TCP communication between tunnel server and target
+## Architecture & System Overview
 
-Flow Description:
------------------
-1. Client application connects to local SOCKS5 proxy on port 1080
-2. Client sends SOCKS5 CONNECT request to proxy (hostname:port)
-3. Proxy validates SOCKS5 handshake and establishes TLS connection to tunnel server
-4. Proxy sends target hostname and port to tunnel server over TLS
-5. Tunnel server decrypts message, connects to target server
-6. Tunnel server sets up bidirectional relay:
-   - Client <---> TLS <---> Tunnel Server <---> TCP <---> Target Server
-   - Client ---> TLS ---> Tunnel Server ---> TCP ---> Target Server
-   - Client <--- TLS <--- Tunnel Server <--- TCP <--- Target Server
-7. Data flows bidirectionally between client and target server through the encrypted tunnel
+SecureTunnel is a SOCKS5 encrypted proxy and traffic monitor implementing high-performance tunneling, strong authentication, access control policies, rate limiting, and real-time desktop observability using Java 21, Spring Boot (non-web), and JavaFX.
 
-Security Features:
------------------
-✓ Authentication: Server authenticates itself to client via X.509 certificate
-✓ Encryption: All client-tunnel server traffic encrypted with TLS 1.3
-✓ Integrity: TLS provides message integrity protection
-✓ Forward Secrecy: TLS 1.3 provides forward secrecy
+```
+[Client Application (Browser/curl)]
+         |
+         | SOCKS5 (RFC 1928 / RFC 1929) on 127.0.0.1:1080
+         v
+[SecureTunnel Client Console (JavaFX)]
+         |
+         | TLS 1.3 Encrypted Multiplexed Tunnel (Port 8443)
+         | Frames: AUTH, AUTH_RESPONSE, OPEN, DATA, CLOSE, PING
+         v
+[SecureTunnel Server Console (JavaFX)]
+    ├── Authentication (PBKDF2, Account Lockout)
+    ├── Access Rule Engine (*.example.com, Port Ranges, ALLOW/DENY)
+    ├── Token Bucket Rate Limiting (Per-user & Global)
+    └── SQLite Persistence (WAL mode, Users, Rules, Audit Logs)
+         |
+         | Plain TCP / Target Protocol
+         v
+[Target Web Server / Internet]
+```
 
-Limitations (to be addressed in later stages):
--------------------------------------------
-✗ Client does not authenticate to server (one-way auth only)
-✗ Target server connection is not encrypted (plain TCP)
-✗ No username/password authentication (Stage 6)
-✗ No multiplexing (Stage 4)
-✗ No virtual threads for target connections (Stage 5)
-"""
+---
+
+## Stages Implementation Matrix
+
+| Stage | Feature Area | Key Classes & Resources | Status |
+|---|---|---|---|
+| **Stage 1** | Core SOCKS5 Proxy | RFC 1928 handshake, greeting, IPv4/IPv6/Domain resolution | ✅ Complete |
+| **Stage 2** | Bidirectional TCP Relay | Virtual thread bi-directional streams | ✅ Complete |
+| **Stage 3** | TLS 1.3 Encryption | `CertificateUtil`, `server.p12`, `client.truststore` | ✅ Complete |
+| **Stage 4** | Multiplexing Protocol | `MultiplexProtocol` (Header: length, type, streamId, payload) | ✅ Complete |
+| **Stage 5** | Virtual Threads | Java 21 `Executors.newVirtualThreadPerTaskExecutor()` | ✅ Complete |
+| **Stage 6** | Authentication & Cryptography | `PasswordUtil` (PBKDF2-HMAC-SHA256), `AuthenticationService`, `AccountLockoutService` | ✅ Complete |
+| **Stage 7** | Bandwidth Rate Limiting | `TokenBucketRateLimiter`, `BandwidthAccountingService` | ✅ Complete |
+| **Stage 8** | Persistence & Access Rules | SQLite with WAL, `schema.sql`, `UserRepository`, `RuleRepository`, `AuditRepository`, `AccessRuleEngine` | ✅ Complete |
+| **Stage 9** | JavaFX Desktop Consoles | `ServerConsoleApp`, `MainController`, `ClientConsoleApp`, `ClientController`, FXML & CSS | ✅ Complete |
+| **Stage 10** | Packaging & Verification | Multi-module Maven fat JARs (`client-1.0-SNAPSHOT.jar`, `server-1.0-SNAPSHOT.jar`), `VerifyAllStages` | ✅ Complete |
+
+---
+
+## How to Run
+
+### 1. Run Server Console
+```bash
+# GUI Mode (with JavaFX desktop console)
+java -jar server/target/server-1.0-SNAPSHOT.jar
+
+# Or CLI Mode (headless)
+java -jar server/target/server-1.0-SNAPSHOT.jar --cli
+```
+
+### 2. Run Client Console
+```bash
+# GUI Mode
+java -jar client/target/client-1.0-SNAPSHOT.jar
+
+# Or CLI Mode
+java -jar client/target/client-1.0-SNAPSHOT.jar --cli
+```
+
+### 3. Test Proxy via curl
+```bash
+curl --socks5-hostname 127.0.0.1:1080 http://example.com
+```
+
+### 4. Default Admin Credentials
+- **Username**: `admin`
+- **Password**: `admin`
